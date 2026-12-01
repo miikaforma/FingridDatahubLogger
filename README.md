@@ -11,6 +11,12 @@ To circumvent this issue, we first do a manual login and store the cookies from 
 3. cookies.txt file should appear in the same folder as where the `InitialLogin.exe` is located.
 4. Run the application with the cookies.txt in the application directory.
 
+If Datahub returns an error body containing `message.statusCode: 408`,
+the application requires a new manual login. It clears the saved cookies and blocks
+further Datahub requests and token refreshes, even if `SkipTokenCheck` is enabled.
+Run `InitialLogin` again, replace the application's `cookies.txt`, and restart the
+application (or container).
+
 ## Example Docker deployment
 
 1. Create docker-compose.yml with the following content:
@@ -117,6 +123,13 @@ PT15M resolution
 __Note: Replace MeteringPointEAN with your proper MeteringPointEAN and PeriodStartTS/PeriodEndTS with proper range__
 
 ### Update consumptions
+
+When a new Datahub login is required, `UpdateConsumptions` returns HTTP `401`
+with an `application/problem+json` body containing `code: "datahub_login_required"`.
+This includes missing authentication cookies and a missing or empty authentication token.
+Clients should check this code to distinguish the Datahub session from their own
+authentication. The `detail` field explains how to log in again. Successful responses
+remain unchanged.
 
 If you have the TimescaleDB properly configured and the table created [InitialMigration](./01_InitialMigration.sql), 
 then you can use the following requests to upsert the consumption values to TimescaleDB.

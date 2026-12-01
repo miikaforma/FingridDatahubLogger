@@ -15,6 +15,8 @@ public class DatahubClient : IDatahubClient
     private readonly DatahubSettings _datahubSettings;
     private readonly AppSettings _appSettings;
     private readonly CookieJar _cookieJar;
+    private readonly object _sessionLock = new();
+    private volatile bool _loginRequired;
 
     private const string CookieFilePath = "cookies.txt";
 
@@ -28,6 +30,11 @@ public class DatahubClient : IDatahubClient
 
     public bool IsTokenExpired()
     {
+        if (_loginRequired)
+        {
+            return true;
+        }
+
         try
         {
             var token = ExtractAuthToken(_cookieJar);
@@ -43,6 +50,11 @@ public class DatahubClient : IDatahubClient
     
     public bool IsTokenRefreshNeeded()
     {
+        if (_loginRequired)
+        {
+            return false;
+        }
+
         try
         {
             var token = ExtractAuthToken(_cookieJar);
@@ -58,6 +70,11 @@ public class DatahubClient : IDatahubClient
     
     public DateTime? GetTokenExpiry()
     {
+        if (_loginRequired)
+        {
+            return null;
+        }
+
         try
         {
             var token = ExtractAuthToken(_cookieJar);
@@ -118,10 +135,10 @@ public class DatahubClient : IDatahubClient
     
     private IFlurlRequest ConfigureRequest(string endpoint)
     {
-        if (!_appSettings.SkipTokenCheck && IsTokenExpired())
+        if (_loginRequired || (!_appSettings.SkipTokenCheck && IsTokenExpired()))
         {
             // If the token has expired, the application can't refresh the token and needs manual intervention
-            throw new Exception("Token has expired. Please login again.");
+            throw new LoginRequiredException("The Datahub session is no longer valid. Please run InitialLogin again, replace cookies.txt, and restart the application.");
         }
         
         var authToken = ExtractAuthToken(_cookieJar);
@@ -169,6 +186,18 @@ public class DatahubClient : IDatahubClient
                 .PostJsonAsync(data ?? new { })
                 .ReceiveString();
 
+            using var document = JsonDocument.Parse(response);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("message", out var message)
+                && message.ValueKind == JsonValueKind.Object
+                && message.TryGetProperty("statusCode", out var statusCode)
+                && statusCode.ValueKind == JsonValueKind.Number
+                && statusCode.TryGetInt32(out var code)
+                && code == 408)
+            {
+                RequireLogin(endpoint);
+            }
+
             if (response.Contains("\"ReasonCode\":\"RC-MDM-RMV-100\""))
             {
                 throw new NoDataFoundException("No data found");
@@ -178,7 +207,7 @@ public class DatahubClient : IDatahubClient
             // await File.WriteAllTextAsync("response.json", response);
 #endif
 
-            return JsonSerializer.Deserialize<T>(response) ?? throw new InvalidOperationException();
+            return document.RootElement.Deserialize<T>() ?? throw new InvalidOperationException();
         }
         catch (FlurlHttpException ex) {
             var err = await ex.GetResponseStringAsync();
@@ -187,8 +216,37 @@ public class DatahubClient : IDatahubClient
             throw;
         }
     }
+
+    private void RequireLogin(string endpoint)
+    {
+        lock (_sessionLock)
+        {
+            if (!_loginRequired)
+            {
+                _loginRequired = true;
+                _logger.LogWarning("Datahub returned status code 408 from {Endpoint}. A manual login is required", endpoint);
+                // Overwrite rather than delete: cookies.txt may be a Docker bind mount.
+                File.WriteAllText(Path.Combine(AppContext.BaseDirectory, CookieFilePath), new CookieJar().ToString());
+            }
+        }
+
+        throw new LoginRequiredException("Datahub returned status code 408. Please run InitialLogin again, replace cookies.txt, and restart the application.");
+    }
     
     private void SaveCookiesToFile()
+    {
+        lock (_sessionLock)
+        {
+            if (_loginRequired)
+            {
+                throw new LoginRequiredException("The Datahub session is no longer valid. Please login again.");
+            }
+
+            SaveCookies();
+        }
+    }
+
+    private void SaveCookies()
     {
         var absolutePath = Path.Combine(AppContext.BaseDirectory, CookieFilePath);
         var cookies = _cookieJar.ToList();
@@ -228,16 +286,22 @@ public class DatahubClient : IDatahubClient
         var capUserCookie = cookieJar.FirstOrDefault(c => c.Name == "cap-user");
         if (capUserCookie == null)
         {
-            throw new Exception("cap-user cookie not found.");
+            throw new LoginRequiredException("cap-user cookie not found. Please run InitialLogin again, replace cookies.txt, and restart the application.");
         }
 
         var capUserJson = JsonDocument.Parse(Uri.UnescapeDataString(capUserCookie.Value));
         if (!capUserJson.RootElement.TryGetProperty("token", out var tokenElement))
         {
-            throw new Exception("Token property not found in cap-user cookie.");
+            throw new LoginRequiredException("Token property not found in cap-user cookie. Please run InitialLogin again, replace cookies.txt, and restart the application.");
         }
 
-        return tokenElement.GetString() ?? throw new InvalidOperationException("Token property is null.");
+        var token = tokenElement.GetString();
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            throw new LoginRequiredException("Token property is empty in cap-user cookie. Please run InitialLogin again, replace cookies.txt, and restart the application.");
+        }
+
+        return token;
     }
     
     private static string ExtractXsrfToken(CookieJar cookieJar)
@@ -245,7 +309,7 @@ public class DatahubClient : IDatahubClient
         var xsrfToken = cookieJar.FirstOrDefault(c => c.Name == "XSRF-TOKEN");
         if (xsrfToken == null)
         {
-            throw new Exception("XSRF-TOKEN cookie not found.");
+            throw new LoginRequiredException("XSRF-TOKEN cookie not found. Please run InitialLogin again, replace cookies.txt, and restart the application.");
         }
 
         return xsrfToken.Value;

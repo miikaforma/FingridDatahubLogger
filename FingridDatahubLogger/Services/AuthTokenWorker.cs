@@ -1,4 +1,5 @@
-﻿using FingridDatahubLogger.Settings;
+﻿using FingridDatahubLogger.CustomExceptions;
+using FingridDatahubLogger.Settings;
 using Microsoft.Extensions.Options;
 
 namespace FingridDatahubLogger.Services;
@@ -29,7 +30,14 @@ public class AuthTokenWorker : BackgroundService
             else if (_datahubClient.IsTokenRefreshNeeded())
             {
                 _logger.LogInformation("Refreshing auth token");
-                await _datahubClient.RefreshTokenAsync();
+                try
+                {
+                    await _datahubClient.RefreshTokenAsync();
+                }
+                catch (LoginRequiredException ex)
+                {
+                    _logger.LogWarning(ex, "The Datahub session is no longer valid and a manual login is required");
+                }
             }
             else
             {

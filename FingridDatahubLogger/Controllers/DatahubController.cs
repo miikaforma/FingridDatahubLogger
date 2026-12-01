@@ -1,3 +1,4 @@
+using FingridDatahubLogger.CustomExceptions;
 using FingridDatahubLogger.Services;
 using FingridDatahubLogger.Services.DatahubModels;
 using Microsoft.AspNetCore.Mvc;
@@ -38,7 +39,9 @@ public class DatahubController : ControllerBase
     }
     
     [HttpPost("UpdateConsumptions")]
-    public async Task<TimeSeriesResponse> UpdateConsumptions([FromBody] ConsumptionRequest request, CancellationToken cancellationToken)
+    [ProducesResponseType(typeof(TimeSeriesResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<TimeSeriesResponse>> UpdateConsumptions([FromBody] ConsumptionRequest request, CancellationToken cancellationToken)
     {
         try
         {
@@ -66,6 +69,24 @@ public class DatahubController : ControllerBase
             await _timescaleClient.InsertConsumptionsAsync(consumptions, cancellationToken);
         
             return consumptions;
+        }
+        catch (LoginRequiredException ex)
+        {
+            var problem = new ProblemDetails
+            {
+                Status = StatusCodes.Status401Unauthorized,
+                Title = "Datahub login required",
+                Detail = ex.Message,
+                Extensions =
+                {
+                    ["code"] = "datahub_login_required"
+                }
+            };
+            return new ObjectResult(problem)
+            {
+                StatusCode = problem.Status,
+                ContentTypes = { "application/problem+json" }
+            };
         }
         catch (Exception ex)
         {
