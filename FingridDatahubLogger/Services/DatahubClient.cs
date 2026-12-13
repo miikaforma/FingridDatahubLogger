@@ -160,8 +160,7 @@ public class DatahubClient : IDatahubClient
                 .GetStringAsync();
         }
         catch (FlurlHttpException ex) {
-            var err = await ex.GetResponseStringAsync();
-            _logger.LogError(ex, "Error returned from {RequestUrl}: {ErrorResponse}", ex.Call.Request.Url, err);
+            await HandleHttpErrorAsync(ex, endpoint);
             throw;
         }
     }
@@ -173,8 +172,7 @@ public class DatahubClient : IDatahubClient
                 .GetJsonAsync<T>();
         }
         catch (FlurlHttpException ex) {
-            var err = await ex.GetResponseStringAsync();
-            _logger.LogError(ex, "Error returned from {RequestUrl}: {ErrorResponse}", ex.Call.Request.Url, err);
+            await HandleHttpErrorAsync(ex, endpoint);
             throw;
         }
     }
@@ -195,7 +193,7 @@ public class DatahubClient : IDatahubClient
                 && statusCode.TryGetInt32(out var code)
                 && code == 408)
             {
-                RequireLogin(endpoint);
+                RequireLogin(endpoint, 408);
             }
 
             if (response.Contains("\"ReasonCode\":\"RC-MDM-RMV-100\""))
@@ -210,27 +208,40 @@ public class DatahubClient : IDatahubClient
             return document.RootElement.Deserialize<T>() ?? throw new InvalidOperationException();
         }
         catch (FlurlHttpException ex) {
-            var err = await ex.GetResponseStringAsync();
-            _logger.LogError(ex, "Error returned from {RequestUrl}: {ErrorResponse}", ex.Call.Request.Url, err);
-            
+            await HandleHttpErrorAsync(ex, endpoint);
             throw;
         }
     }
 
-    private void RequireLogin(string endpoint)
+    /// <summary>
+    /// Logs a failed Datahub call. A 401 means the session is no longer valid, so it is
+    /// reported as <see cref="LoginRequiredException"/> (the API answers 401 instead of 500).
+    /// </summary>
+    private async Task HandleHttpErrorAsync(FlurlHttpException ex, string endpoint)
+    {
+        var err = await ex.GetResponseStringAsync();
+        _logger.LogError(ex, "Error returned from {RequestUrl}: {ErrorResponse}", ex.Call.Request.Url, err);
+
+        if (ex.StatusCode == 401)
+        {
+            RequireLogin(endpoint, 401);
+        }
+    }
+
+    private void RequireLogin(string endpoint, int statusCode)
     {
         lock (_sessionLock)
         {
             if (!_loginRequired)
             {
                 _loginRequired = true;
-                _logger.LogWarning("Datahub returned status code 408 from {Endpoint}. A manual login is required", endpoint);
+                _logger.LogWarning("Datahub returned status code {StatusCode} from {Endpoint}. A manual login is required", statusCode, endpoint);
                 // Overwrite rather than delete: cookies.txt may be a Docker bind mount.
                 File.WriteAllText(Path.Combine(AppContext.BaseDirectory, CookieFilePath), new CookieJar().ToString());
             }
         }
 
-        throw new LoginRequiredException("Datahub returned status code 408. Please run InitialLogin again, replace cookies.txt, and restart the application.");
+        throw new LoginRequiredException($"Datahub returned status code {statusCode}. Please run InitialLogin again, replace cookies.txt, and restart the application.");
     }
     
     private void SaveCookiesToFile()
