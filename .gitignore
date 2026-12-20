@@ -4,3 +4,11 @@ obj/
 riderModule.iml
 /_ReSharper.Caches/
 Logs/
+# Rider / ReSharper per-user files
+*.DotSettings.user
+**/.idea/**/workspace.xml
+**/.idea/**/projectSettingsUpdater.xml
+**/.idea/**/indexLayout.xml
+**/.idea/**/vcs.xml
+**/.idea/**/contentModel.xml
+**/.idea/**/shelf/
